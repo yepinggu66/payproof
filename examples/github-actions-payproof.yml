@@ -1,0 +1,37 @@
+name: PayProof CI & Deterministic Evals
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit & integration tests
+        run: pytest -v
+
+      - name: Run PayProof deterministic evals (hardened demo target)
+        run: python -m payproof demo --fixed
+
+      - name: Upload HTML Audit Report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: payproof-audit-report
+          path: payproof_report_*.html

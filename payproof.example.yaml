@@ -1,0 +1,49 @@
+# PayProof Configuration Example
+# NEVER commit real secrets or point PayProof at live production customer tables.
+
+# Safety guardrail: must be explicitly `true` to run mutating evals (E2/E3/E4/E6)
+# against any non-localhost / non-127.0.0.1 host.
+allow_mutations: false
+
+# Optional CTA links rendered in the exported HTML audit report footer
+pro_url: "https://yeping.gumroad.com/l/enzhp"
+emergency_fix_url: "https://yeping.gumroad.com/l/cgvyg"
+
+stripe:
+  # Provide either a full webhook URL or a base URL + custom webhook_path
+  webhook_url: "${STRIPE_WEBHOOK_URL:-http://127.0.0.1:54321}"
+  webhook_path: "/functions/v1/stripe-webhook"
+  webhook_secret: "${STRIPE_WEBHOOK_SECRET:-whsec_replace_with_staging_secret}"
+  timeout_seconds: 10.0
+  idempotency_concurrency: 3
+  expected_credits_per_invoice: 1000
+  revocation_wait_seconds: 0.2
+
+supabase:
+  url: "${SUPABASE_URL:-http://127.0.0.1:54321}"
+  service_role_key: "${SUPABASE_SERVICE_ROLE_KEY:-replace_with_staging_service_role_key}"
+  anon_key: "${SUPABASE_ANON_KEY:-replace_with_staging_anon_key}"
+  authenticated_jwt: "${SUPABASE_TEST_USER_JWT:-}"
+  test_user_id: "u_9f2"
+  other_user_id: "u_victim_01"
+  # Customize to match your real Supabase billing table & column names
+  schema_mapping:
+    table_name: "subscriptions"
+    user_id_column: "user_id"
+    plan_column: "plan"
+    role_column: "role"
+    status_column: "status"
+    credits_column: "credits"
+    # Fields attempted by E5 using an authenticated non-admin JWT
+    tamper_payload:
+      plan: "enterprise"
+      role: "admin"
+      credits: 999999
+
+enabled_evals:
+  - E1
+  - E2
+  - E3
+  - E4
+  - E5
+  - E6

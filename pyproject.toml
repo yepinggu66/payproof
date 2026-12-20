@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "payproof"
+version = "0.1.0"
+description = "Deterministic chaos & security evals for Stripe + Supabase. Catch silent billing leaks and broken RLS policies before production."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "httpx>=0.27.0",
+    "pydantic>=2.7.0",
+    "PyYAML>=6.0.1",
+    "rich>=13.7.0",
+    "typer>=0.12.0",
+    "Jinja2>=3.1.4",
+    "fastapi>=0.111.0",
+    "uvicorn>=0.30.0",
+    "pytest>=8.2.0",
+]
+
+[project.scripts]
+payproof = "payproof.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["payproof*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

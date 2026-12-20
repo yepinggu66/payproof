@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PayProof — Deterministic Billing &amp; RLS Evals for Stripe + Supabase</title>
+<meta name="description" content="Catch silent Stripe webhook drops, duplicate credit races, and broken Supabase RLS policies before production." />
+<style>
+  :root {
+    --bg: #080b10;
+    --surface: #0f141e;
+    --surface-2: #161d2b;
+    --border: #232d42;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --pass: #2ea043;
+    --pass-bg: rgba(46, 160, 67, 0.14);
+    --fail: #f85149;
+    --fail-bg: rgba(248, 81, 73, 0.14);
+    --accent: #58a6ff;
+    --accent-hover: #79b8ff;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    line-height: 1.6;
+  }
+  a { color: inherit; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 22px; }
+
+  /* Nav */
+  nav {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(8, 11, 16, 0.86);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .nav-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 62px;
+  }
+  .logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 16px;
+    text-decoration: none;
+    letter-spacing: -0.02em;
+  }
+  .logo-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: var(--pass);
+    box-shadow: 0 0 12px rgba(46, 160, 67, 0.8);
+  }
+  .nav-links { display: flex; align-items: center; gap: 18px; font-size: 13.5px; color: var(--muted); }
+  .nav-links a { text-decoration: none; }
+  .nav-links a:hover { color: var(--text); }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 10px 18px; border-radius: 8px; font-size: 14px; font-weight: 600;
+    text-decoration: none; border: 1px solid var(--border); cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .btn-primary { background: var(--accent); color: #080b10; border-color: var(--accent); }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-secondary { background: var(--surface-2); color: var(--text); }
+  .btn-secondary:hover { border-color: var(--accent); }
+  .btn-sm { padding: 7px 13px; font-size: 13px; }
+
+  /* Hero */
+  .hero { padding: 68px 0 44px; text-align: center; }
+  .eyebrow {
+    display: inline-block; padding: 4px 12px; border-radius: 999px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    color: var(--accent); font-size: 12px; font-weight: 600; letter-spacing: 0.03em;
+    margin-bottom: 18px;
+  }
+  h1 {
+    margin: 0 auto 16px;
+    max-width: 780px;
+    font-size: clamp(30px, 5vw, 48px);
+    line-height: 1.15;
+    letter-spacing: -0.03em;
+  }
+  .hero p.lead {
+    margin: 0 auto 28px;
+    max-width: 650px;
+    color: var(--muted);
+    font-size: 17px;
+  }
+  .hero-actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 34px; }
+
+  /* Interactive Terminal Preview */
+  .term-card {
+    text-align: left;
+    background: #0a0d13;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 24px 64px rgba(0,0,0,0.45);
+  }
+  .term-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; background: var(--surface); border-bottom: 1px solid var(--border);
+    gap: 12px; flex-wrap: wrap;
+  }
+  .dots { display: flex; gap: 6px; align-items: center; }
+  .dots span { width: 10px; height: 10px; border-radius: 50%; background: #30363d; }
+  .term-tabs { display: flex; gap: 6px; }
+  .term-tab {
+    background: transparent; color: var(--muted); border: 1px solid var(--border);
+    border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .term-tab.active-fail { background: var(--fail-bg); color: #ff8b85; border-color: rgba(248,81,73,0.45); }
+  .term-tab.active-pass { background: var(--pass-bg); color: #7ee787; border-color: rgba(46,160,67,0.45); }
+  .term-body {
+    padding: 18px 20px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.8px;
+    line-height: 1.65;
+    overflow-x: auto;
+    white-space: pre;
+  }
+  .c-muted { color: #8b949e; }
+  .c-pass { color: #3fb950; font-weight: 700; }
+  .c-fail { color: #f85149; font-weight: 700; }
+  .c-cmd { color: #58a6ff; font-weight: 700; }
+
+  /* Sections */
+  section.block { padding: 54px 0; border-top: 1px solid rgba(35, 45, 66, 0.6); }
+  .sec-title { font-size: 26px; letter-spacing: -0.02em; margin: 0 0 8px; }
+  .sec-sub { color: var(--muted); margin: 0 0 28px; max-width: 660px; font-size: 15px; }
+
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 18px 20px;
+  }
+  .card-tag {
+    display: inline-block; font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700;
+    padding: 2px 8px; border-radius: 99px; margin-bottom: 10px;
+    color: var(--accent); background: rgba(88,166,255,0.12);
+  }
+  .card h3 { margin: 0 0 8px; font-size: 16px; }
+  .card p { margin: 0; font-size: 13.5px; color: var(--muted); }
+
+  /* Pricing */
+  .pricing-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
+  .price-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+  }
+  .price-card.featured {
+    border-color: var(--accent);
+    background: linear-gradient(180deg, rgba(88,166,255,0.08), var(--surface) 45%);
+  }
+  .price-name { font-size: 15px; font-weight: 700; color: var(--muted); }
+  .price-val { font-size: 34px; font-weight: 800; margin: 8px 0 6px; letter-spacing: -0.03em; }
+  .price-val span { font-size: 14px; font-weight: 500; color: var(--muted); }
+  .price-desc { font-size: 13.5px; color: var(--muted); margin: 0 0 18px; }
+  .price-list { list-style: none; padding: 0; margin: 0 0 22px; flex: 1; font-size: 13.5px; }
+  .price-list li { padding: 5px 0; border-bottom: 1px dashed rgba(35,45,66,0.7); }
+  .price-list li:last-child { border-bottom: none; }
+
+  /* Quickstart Box */
+  .cmd-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: #0a0d13; border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px 16px; font-family: ui-monospace, monospace; font-size: 13px;
+    overflow-x: auto;
+  }
+
+  footer {
+    border-top: 1px solid var(--border);
+    padding: 32px 0 48px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 13px;
+  }
+</style>
+</head>
+<body>
+<nav>
+  <div class="wrap nav-inner">
+    <a class="logo" href="#"><span class="logo-dot"></span> PayProof</a>
+    <div class="nav-links">
+      <a href="#evals">6 Drills</a>
+      <a href="#pricing">Pro &amp; 48h Fix</a>
+      <a data-link="github" href="#" target="_blank" rel="noopener noreferrer">GitHub</a>
+      <a data-link="fix" class="btn btn-primary btn-sm" href="#" target="_blank" rel="noopener noreferrer">48h Emergency Fix</a>
+    </div>
+  </div>
+</nav>
+
+<main class="wrap">
+  <section class="hero">
+    <span class="eyebrow">Open-Source CLI · Stripe + Supabase Runtime Evals</span>
+    <h1>Catch Silent Stripe Drops &amp; Broken Supabase RLS Before Launch</h1>
+    <p class="lead">
+      Your webhook can return <code>200 OK</code> while updating zero rows—or let any logged-in user PATCH their own plan to <code>enterprise</code>.
+      PayProof fires 6 deterministic chaos &amp; privilege probes in under 1 second.
+    </p>
+    <div class="hero-actions">
+      <a data-link="github" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer">Star &amp; Run Free CLI on GitHub</a>
+      <a href="#pricing" class="btn btn-secondary">Get Pro / 48h Emergency Fix</a>
+    </div>
+
+    <div class="term-card">
+      <div class="term-bar">
+        <div class="dots"><span></span><span></span><span></span><small class="c-muted" style="margin-left:8px;">payproof v0.1.0</small></div>
+        <div class="term-tabs">
+          <button id="tabVuln" class="term-tab active-fail" onclick="showTerm('vuln')">Vulnerable App (2/6)</button>
+          <button id="tabFixed" class="term-tab" onclick="showTerm('fixed')">After Fix (6/6)</button>
+        </div>
+      </div>
+      <div class="term-body" id="termOut"></div>
+    </div>
+  </section>
+
+  <section class="block" id="evals">
+    <h2 class="sec-title">6 Deterministic Failure Drills (Zero AI Fluff)</h2>
+    <p class="sec-sub">Built from real production incidents in AI-scaffolded and solo-built SaaS stacks. Every failure outputs exact HTTP/DB evidence plus a copy-paste SQL or Edge Function fix.</p>
+    <div class="grid-3">
+      <div class="card">
+        <span class="card-tag">E1 · SIGNATURE</span>
+        <h3>Signature &amp; Replay Guard</h3>
+        <p>Signs real Stripe <code>t=...,v1=...</code> headers and attacks your endpoint with tampered payloads, expired timestamps, and stripped headers.</p>
+      </div>
+      <div class="card">
+        <span class="card-tag">E2 · CONCURRENCY</span>
+        <h3>Idempotency Event Storm</h3>
+        <p>Dispatches 3 concurrent identical <code>invoice.paid</code> webhooks via <code>asyncio.gather</code> to expose missing atomic <code>event_id</code> deduplication.</p>
+      </div>
+      <div class="card">
+        <span class="card-tag">E3 · STATE MACHINE</span>
+        <h3>Out-of-Order Events</h3>
+        <p>Delivers a newer <code>subscription.updated(active)</code> before an older <code>checkout.session.completed</code> to ensure state never regresses.</p>
+      </div>
+      <div class="card">
+        <span class="card-tag">E4 · REVENUE LEAK</span>
+        <h3>Dispute &amp; Refund Revocation</h3>
+        <p>Grants <code>pro</code> via payment, then fires <code>charge.dispute.created</code> + <code>subscription.deleted</code> to verify entitlements actually downgrade.</p>
+      </div>
+      <div class="card">
+        <span class="card-tag">E5 · SECURITY</span>
+        <h3>Supabase RLS &amp; TRUNCATE Probe</h3>
+        <p>Uses real <code>anon</code> and <code>authenticated</code> JWTs to test cross-user reads, self-PATCH on <code>plan/credits</code>, and table-level <code>TRUNCATE</code> grants.</p>
+      </div>
+      <div class="card">
+        <span class="card-tag">E6 · SILENT FAILURE</span>
+        <h3>Silent 200-OK Drop Check</h3>
+        <p>Sends a valid signed payment event, then reads DB state directly to catch webhooks returning <code>200 OK</code> while RLS blocks the write.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="block">
+    <h2 class="sec-title">Try It Locally in 30 Seconds</h2>
+    <p class="sec-sub">No API keys or live database required. Run against the bundled vulnerable demo target first, then point <code>payproof.yaml</code> at your staging environment.</p>
+    <div class="cmd-box">
+      <code id="installCmd">git clone https://github.com/yepinggu66/payproof.git &amp;&amp; cd payproof &amp;&amp; python -m payproof demo</code>
+      <button class="btn btn-secondary btn-sm" onclick="copyCmd(this)">Copy</button>
+    </div>
+  </section>
+
+  <section class="block" id="pricing">
+    <h2 class="sec-title">Open-Core CLI, Pro CI Gates, or Done-For-You Fix</h2>
+    <p class="sec-sub">Start free with the open-source CLI. Upgrade when you want automated PR protection or need critical red findings fixed before launch day.</p>
+    <div class="pricing-grid">
+      <div class="price-card">
+        <div class="price-name">Open Source CLI</div>
+        <div class="price-val">$0 <span>MIT</span></div>
+        <p class="price-desc">Run locally or on staging before every deploy.</p>
+        <ul class="price-list">
+          <li>All 6 deterministic Stripe + Supabase drills</li>
+          <li>Built-in vulnerable &amp; fixed demo target</li>
+          <li>Single-file HTML audit report + SQL fixes</li>
+          <li>Non-localhost mutation safety guardrail</li>
+        </ul>
+        <a data-link="github" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer">Download on GitHub</a>
+      </div>
+
+      <div class="price-card featured">
+        <div class="price-name">PayProof Pro (Early Bird)</div>
+        <div class="price-val">$79 <span>one-time</span></div>
+        <p class="price-desc">Or $29/mo · Lock in founder pricing for continuous billing protection.</p>
+        <ul class="price-list">
+          <li>Drop-in GitHub Actions PR Merge Gate</li>
+          <li>Multi-table RLS &amp; column drift checks</li>
+          <li>Scheduled staging webhook health probes</li>
+          <li>All v0.x–v1.x updates + Lemon Squeezy adapter</li>
+        </ul>
+        <a data-link="pro" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer">Get PayProof Pro</a>
+      </div>
+
+      <div class="price-card">
+        <div class="price-name">48-Hour Emergency Fix</div>
+        <div class="price-val">$399 <span>flat scope</span></div>
+        <p class="price-desc">Hit red findings right before launch? Let a specialist fix &amp; verify it.</p>
+        <ul class="price-list">
+          <li>Atomic Stripe webhook idempotency &amp; dispute handling</li>
+          <li>Full Supabase RLS + column &amp; TRUNCATE lockdown</li>
+          <li>Live staging verification via Stripe CLI</li>
+          <li>Delivered with a passing 6/6 PayProof report</li>
+        </ul>
+        <a data-link="fix" class="btn btn-secondary" href="#" target="_blank" rel="noopener noreferrer">Book 48h Emergency Fix</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    PayProof &mdash; Deterministic Chaos &amp; Security Evals for Stripe + Supabase. Built for engineers who refuse to ship blind.
+  </div>
+</footer>
+
+<script>
+// === 只需修改这 3 个真实链接，全站所有按钮自动同步更新 ===
+const SITE_LINKS = {
+  github: "https://github.com/yepinggu66/payproof",
+  pro: "https://yeping.gumroad.com/l/enzhp",
+  fix: "https://yeping.gumroad.com/l/cgvyg"
+};
+
+document.querySelectorAll("[data-link]").forEach(el => {
+  const key = el.getAttribute("data-link");
+  if (SITE_LINKS[key]) el.setAttribute("href", SITE_LINKS[key]);
+});
+document.getElementById("installCmd").textContent =
+  `git clone ${SITE_LINKS.github}.git && cd payproof && python -m payproof demo`;
+
+const TERM_VULN = `<span class="c-cmd">$ python -m payproof demo</span>
+
+PayProof v0.1.0 — Deterministic Billing &amp; RLS Eval Engine
+<span class="c-muted">Target: http://127.0.0.1:6670/functions/v1/stripe-webhook | table: public.subscriptions</span>
+
+<span class="c-pass">[PASS]</span> E1 Signature &amp; Replay Guard      <span class="c-muted">(69ms)</span>  Rejected tampered, expired &amp; forged payloads (4xx)
+<span class="c-fail">[FAIL]</span> E2 Idempotency Event Storm       <span class="c-muted">(38ms)</span>  CRITICAL: 3x invoice.paid credited +3000 instead of +1000
+<span class="c-pass">[PASS]</span> E3 Out-of-Order State Machine    <span class="c-muted">(8ms)</span>   Final state converged to \`active\`
+<span class="c-fail">[FAIL]</span> E4 Dispute / Refund Revocation   <span class="c-muted">(98ms)</span>  CRITICAL: charge.dispute.created left u_9f2 as \`pro\`
+<span class="c-fail">[FAIL]</span> E5 Supabase RLS &amp; TRUNCATE Probe <span class="c-muted">(14ms)</span>  CRITICAL: authenticated JWT patched plan -&gt; enterprise
+<span class="c-fail">[FAIL]</span> E6 Silent 200-OK Drop Check      <span class="c-muted">(6ms)</span>   CRITICAL: webhook returned 200 OK, 0 DB rows updated
+
+<span class="c-fail">EVAL SCORE: 2 / 6 PASSED  |  4 CRITICAL RISKS FOUND</span>
+<span class="c-muted">HTML Audit Report exported -&gt; ./payproof_report_20261221.html</span>`;
+
+const TERM_FIXED = `<span class="c-cmd">$ python -m payproof demo --fixed</span>
+
+PayProof v0.1.0 — Deterministic Billing &amp; RLS Eval Engine
+<span class="c-muted">Target: http://127.0.0.1:6670/functions/v1/stripe-webhook | table: public.subscriptions</span>
+
+<span class="c-pass">[PASS]</span> E1 Signature &amp; Replay Guard      <span class="c-muted">(52ms)</span>  Rejected tampered, expired &amp; forged payloads (4xx)
+<span class="c-pass">[PASS]</span> E2 Idempotency Event Storm       <span class="c-muted">(29ms)</span>  3x concurrent invoice.paid applied +1000 exactly once
+<span class="c-pass">[PASS]</span> E3 Out-of-Order State Machine    <span class="c-muted">(7ms)</span>   Final state converged to \`active\`
+<span class="c-pass">[PASS]</span> E4 Dispute / Refund Revocation   <span class="c-muted">(44ms)</span>  Dispute + cancellation revoked u_9f2 to \`free\`
+<span class="c-pass">[PASS]</span> E5 Supabase RLS &amp; TRUNCATE Probe <span class="c-muted">(11ms)</span>  Client PATCH blocked; TRUNCATE revoked from anon/auth
+<span class="c-pass">[PASS]</span> E6 Silent 200-OK Drop Check      <span class="c-muted">(9ms)</span>   Valid signed event persisted atomically in DB
+
+<span class="c-pass">EVAL SCORE: 6 / 6 PASSED  |  0 CRITICAL RISKS FOUND</span>
+<span class="c-muted">HTML Audit Report exported -&gt; ./payproof_report_20261221_fixed.html</span>`;
+
+function showTerm(mode) {
+  const out = document.getElementById("termOut");
+  const tv = document.getElementById("tabVuln");
+  const tf = document.getElementById("tabFixed");
+  if (mode === "fixed") {
+    out.innerHTML = TERM_FIXED;
+    tv.className = "term-tab";
+    tf.className = "term-tab active-pass";
+  } else {
+    out.innerHTML = TERM_VULN;
+    tv.className = "term-tab active-fail";
+    tf.className = "term-tab";
+  }
+}
+showTerm("vuln");
+
+function copyCmd(btn) {
+  navigator.clipboard.writeText(document.getElementById("installCmd").textContent).then(() => {
+    const old = btn.textContent;
+    btn.textContent = "Copied!";
+    setTimeout(() => { btn.textContent = old; }, 1400);
+  });
+}
+</script>
+</body>
+</html>
