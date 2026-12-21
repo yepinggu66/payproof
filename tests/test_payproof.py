@@ -151,3 +151,34 @@ def test_custom_table_column_and_webhook_path_mapping() -> None:
     assert report.target_table == "billing_accounts"
     assert report.passed_count == 7
     assert report.failed_count == 0
+
+
+def test_e7_distinguishes_crashing_500_handler_from_deliberate_503_retry() -> None:
+    """Prove E7 Phase 2 fails when a webhook crashes with HTTP 500 even after customer row exists."""
+    import httpx
+    from payproof.evals.stripe_evals import run_e7_orphan_invoice_before_customer
+
+    with running_demo_server(fixed=True) as base_url:
+        cfg = build_demo_config(base_url)
+
+        async def _run_crashing() -> object:
+            async def _handler(request: httpx.Request) -> httpx.Response:
+                if request.url.path.endswith("/stripe-webhook"):
+                    return httpx.Response(500, json={"error": "unhandled crash"})
+                # Forward PostgREST calls to the real local demo server
+                async with httpx.AsyncClient() as real_http:
+                    return await real_http.request(
+                        request.method,
+                        str(request.url),
+                        headers=dict(request.headers),
+                        content=request.content,
+                    )
+
+            transport = httpx.MockTransport(_handler)
+            async with httpx.AsyncClient(transport=transport) as http:
+                return await run_e7_orphan_invoice_before_customer(cfg, http)
+
+        res = asyncio.run(_run_crashing())
+        assert res.id == "E7"
+        assert res.status == EvalStatus.FAIL
+        assert "crashing handler" in res.summary.lower()

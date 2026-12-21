@@ -194,6 +194,35 @@ class InMemorySQLiteStore:
                 )
                 self._conn.commit()
 
+    def insert_row(self, data: dict[str, Any]) -> list[dict[str, Any]]:
+        m = self.m
+        uid = str(data[m.user_id_column])
+        plan = str(data.get(m.plan_column, "free"))
+        role = str(data.get(m.role_column, "user"))
+        status = str(data.get(m.status_column, "inactive"))
+        credits = int(data.get(m.credits_column, 0))
+        with self._lock:
+            self._conn.execute(
+                f"""
+                INSERT OR REPLACE INTO "{m.table_name}" (
+                    "{m.user_id_column}", "{m.plan_column}", "{m.role_column}",
+                    "{m.status_column}", "{m.credits_column}", last_event_created
+                ) VALUES (?, ?, ?, ?, ?, 0)
+                """,
+                (uid, plan, role, status, credits),
+            )
+            self._conn.commit()
+        return self.select(uid)
+
+    def delete_row(self, user_id: str) -> None:
+        m = self.m
+        with self._lock:
+            self._conn.execute(
+                f'DELETE FROM "{m.table_name}" WHERE "{m.user_id_column}" = ?',
+                (user_id,),
+            )
+            self._conn.commit()
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()
@@ -263,6 +292,28 @@ def create_demo_app(
             return JSONResponse(store.update_fields(DEMO_TEST_USER, patch_body))
 
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
+
+    @api.post(table_route)
+    async def postgrest_insert(
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> JSONResponse:
+        if _bearer(authorization) != DEMO_SERVICE_KEY:
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        body = await request.json()
+        return JSONResponse(store.insert_row(body), status_code=201)
+
+    @api.delete(table_route)
+    async def postgrest_delete(
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> JSONResponse:
+        if _bearer(authorization) != DEMO_SERVICE_KEY:
+            return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        uid = _extract_eq(request.query_params.get(mapping.user_id_column))
+        if uid:
+            store.delete_row(uid)
+        return JSONResponse({"deleted": True})
 
     @api.post("/rest/v1/rpc/payproof_check_grants")
     async def check_grants_rpc(

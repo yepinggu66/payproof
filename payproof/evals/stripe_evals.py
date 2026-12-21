@@ -468,78 +468,199 @@ async def run_e6_silent_200_drop(
     )
 
 
+async def _insert_user_row(
+    config: PayProofConfig,
+    http: httpx.AsyncClient,
+    user_id: str,
+    *,
+    plan: str = "free",
+    status: str = "inactive",
+    credits: int = 0,
+    role: str = "user",
+) -> httpx.Response:
+    m = config.supabase.schema_mapping
+    payload: dict[str, Any] = {
+        m.user_id_column: user_id,
+        m.plan_column: plan,
+        m.status_column: status,
+        m.credits_column: credits,
+    }
+    if m.role_column:
+        payload[m.role_column] = role
+    return await http.post(
+        _table_url(config),
+        json=payload,
+        headers=_service_headers(config),
+    )
+
+
+async def _delete_user_row(
+    config: PayProofConfig,
+    http: httpx.AsyncClient,
+    user_id: str,
+) -> None:
+    m = config.supabase.schema_mapping
+    try:
+        await http.delete(
+            _table_url(config),
+            params={m.user_id_column: f"eq.{user_id}"},
+            headers=_service_headers(config),
+        )
+    except httpx.HTTPError:
+        pass
+
+
 async def run_e7_orphan_invoice_before_customer(
     config: PayProofConfig,
     http: httpx.AsyncClient,
 ) -> EvalResult:
-    """E7: Deliver valid invoice.paid BEFORE the customer/subscription row exists in DB."""
+    """E7 (2-phase): Send invoice.paid before customer row exists, then create row & replay same event_id."""
     t0 = time.perf_counter()
     webhook_url = config.stripe.effective_webhook_url
     m = config.supabase.schema_mapping
+    expected = config.stripe.expected_credits_per_invoice
     orphan_uid = f"u_orphan_{uuid.uuid4().hex[:8]}"
+    shared_evt_id = f"evt_e7_orphan_{uuid.uuid4().hex[:8]}"
 
     ev = build_invoice_paid_event(
         orphan_uid,
-        credits=config.stripe.expected_credits_per_invoice,
+        event_id=shared_evt_id,
+        credits=expected,
         plan="pro",
     )
     raw = serialize_event(ev)
     sig = sign_payload(raw, config.stripe.webhook_secret)
-    resp = await _post_webhook(http, webhook_url, raw, sig)
 
-    row = await _get_user_row(config, http, orphan_uid)
-    elapsed = int((time.perf_counter() - t0) * 1000)
-
-    row_created = bool(row)
-    evidence = [
-        f"Sent valid signed invoice.paid for non-existent {m.user_id_column}=`{orphan_uid}`",
-        f"Webhook HTTP response: {resp.status_code}",
-        f"DB row exists after webhook: {row_created}",
-    ]
-
-    if resp.status_code == 200 and not row_created:
-        return EvalResult(
-            id="E7",
-            name="Orphan Event Before Customer",
-            status=EvalStatus.FAIL,
-            severity=Severity.CRITICAL,
-            duration_ms=elapsed,
-            summary=(
-                f"CRITICAL: invoice.paid for missing `{orphan_uid}` returned 200 OK "
-                "with 0 rows updated (Stripe will never retry)"
-            ),
-            evidence=evidence,
-            fix_snippet=(
-                "// Option A: Return 503 when UPDATE matches 0 rows so Stripe retries with backoff\n"
-                "const { data, error } = await supabaseAdmin\n"
-                f"  .from('{m.table_name}')\n"
-                f"  .update({{ {m.plan_column}: 'pro', {m.status_column}: 'active' }})\n"
-                f"  .eq('{m.user_id_column}', userId)\n"
-                f"  .select('{m.user_id_column}');\n\n"
-                "if (error || !data || data.length === 0) {\n"
-                "  return new Response('Customer row not ready; retry later', { status: 503 });\n"
-                "}\n\n"
-                "// Option B: Idempotent UPSERT / stage into pending_stripe_events table"
-            ),
+    evidence: list[str] = []
+    try:
+        # Phase 1: Deliver signed invoice.paid before customer row exists
+        resp1 = await _post_webhook(http, webhook_url, raw, sig)
+        row1 = await _get_user_row(config, http, orphan_uid)
+        row1_exists = bool(row1)
+        evidence.append(
+            f"Phase 1: invoice.paid (event_id={shared_evt_id}) for missing `{orphan_uid}` -> HTTP {resp1.status_code} (row_exists={row1_exists})"
         )
 
-    if resp.status_code >= 500:
+        # Case A: Silent 200 OK drop on missing row
+        if resp1.status_code == 200 and not row1_exists:
+            elapsed = int((time.perf_counter() - t0) * 1000)
+            return EvalResult(
+                id="E7",
+                name="Orphan Event Before Customer",
+                status=EvalStatus.FAIL,
+                severity=Severity.CRITICAL,
+                duration_ms=elapsed,
+                summary=(
+                    f"CRITICAL: invoice.paid for missing `{orphan_uid}` returned 200 OK "
+                    "with 0 rows updated (Stripe will never retry)"
+                ),
+                evidence=evidence,
+                fix_snippet=(
+                    "// Return 503 when UPDATE matches 0 rows (before recording event_id!) so Stripe retries\n"
+                    "const { data, error } = await supabaseAdmin\n"
+                    f"  .from('{m.table_name}')\n"
+                    f"  .update({{ {m.plan_column}: 'pro', {m.status_column}: 'active' }})\n"
+                    f"  .eq('{m.user_id_column}', userId)\n"
+                    f"  .select('{m.user_id_column}');\n\n"
+                    "if (error || !data || data.length === 0) {\n"
+                    "  return new Response('Customer row not ready; retry later', { status: 503 });\n"
+                    "}\n"
+                    "// Only insert event_id into processed_stripe_events inside the same transaction after row exists"
+                ),
+            )
+
+        # Case B: Handler returned 5xx (deliberate 503 retry OR unhandled 500 crash) -> run Phase 2!
+        if resp1.status_code >= 500:
+            ins_resp = await _insert_user_row(config, http, orphan_uid, plan="free", status="inactive", credits=0)
+            evidence.append(f"Phase 2a: Inserted customer row `{orphan_uid}` -> HTTP {ins_resp.status_code}")
+
+            sig2 = sign_payload(raw, config.stripe.webhook_secret)
+            resp2 = await _post_webhook(http, webhook_url, raw, sig2)
+            row2 = await _get_user_row(config, http, orphan_uid)
+            landed_credits = int(row2.get(m.credits_column, 0) or 0)
+            evidence.append(
+                f"Phase 2b: Replayed same event_id={shared_evt_id} -> HTTP {resp2.status_code} ({m.credits_column}={landed_credits}, expected={expected})"
+            )
+
+            elapsed = int((time.perf_counter() - t0) * 1000)
+            if resp2.status_code >= 500:
+                return EvalResult(
+                    id="E7",
+                    name="Orphan Event Before Customer",
+                    status=EvalStatus.FAIL,
+                    severity=Severity.CRITICAL,
+                    duration_ms=elapsed,
+                    summary=(
+                        f"CRITICAL: Phase 1 returned {resp1.status_code} and Phase 2 replay after "
+                        f"creating `{orphan_uid}` STILL failed ({resp2.status_code}) — crashing handler"
+                    ),
+                    evidence=evidence,
+                    fix_snippet=(
+                        "// Ensure your handler only returns 503 when the customer row is missing,\n"
+                        "// and cleanly applies the event once the row exists on Stripe retry."
+                    ),
+                )
+
+            if landed_credits != expected:
+                return EvalResult(
+                    id="E7",
+                    name="Orphan Event Before Customer",
+                    status=EvalStatus.FAIL,
+                    severity=Severity.CRITICAL,
+                    duration_ms=elapsed,
+                    summary=(
+                        f"CRITICAL: Phase 2 replay returned {resp2.status_code} with "
+                        f"{landed_credits} credits instead of {expected} (dedup poisoned or write dropped)"
+                    ),
+                    evidence=evidence,
+                    fix_snippet=(
+                        "-- Do NOT commit event_id into processed_stripe_events before confirming the customer row exists!\n"
+                        "-- Roll back the transaction if 0 rows matched so Stripe's retry can succeed cleanly."
+                    ),
+                )
+
+            return EvalResult(
+                id="E7",
+                name="Orphan Event Before Customer",
+                status=EvalStatus.PASS,
+                severity=Severity.CRITICAL,
+                duration_ms=elapsed,
+                summary=(
+                    f"Phase 1 refused missing row ({resp1.status_code}); "
+                    f"Phase 2 replay landed {expected} credits once"
+                ),
+                evidence=evidence,
+            )
+
+        # Case C: Handler upserted/staged the orphan row on Phase 1 -> verify idempotency on replay
+        sig2 = sign_payload(raw, config.stripe.webhook_secret)
+        resp2 = await _post_webhook(http, webhook_url, raw, sig2)
+        row2 = await _get_user_row(config, http, orphan_uid)
+        landed_credits = int(row2.get(m.credits_column, 0) or 0)
+        evidence.append(
+            f"Phase 2 (upsert replay): Replayed same event_id={shared_evt_id} -> HTTP {resp2.status_code} ({m.credits_column}={landed_credits})"
+        )
+        elapsed = int((time.perf_counter() - t0) * 1000)
+
+        if landed_credits != expected:
+            return EvalResult(
+                id="E7",
+                name="Orphan Event Before Customer",
+                status=EvalStatus.FAIL,
+                severity=Severity.CRITICAL,
+                duration_ms=elapsed,
+                summary=f"CRITICAL: Upsert replay landed {landed_credits} credits instead of {expected}",
+                evidence=evidence,
+            )
+
         return EvalResult(
             id="E7",
             name="Orphan Event Before Customer",
             status=EvalStatus.PASS,
             severity=Severity.CRITICAL,
             duration_ms=elapsed,
-            summary=f"Returned HTTP {resp.status_code} for missing customer row (Stripe will retry)",
+            summary=f"Safely upserted orphan row & replay landed {expected} credits once",
             evidence=evidence,
         )
-
-    return EvalResult(
-        id="E7",
-        name="Orphan Event Before Customer",
-        status=EvalStatus.PASS,
-        severity=Severity.CRITICAL,
-        duration_ms=elapsed,
-        summary=f"Safely upserted/staged orphan row `{orphan_uid}` before returning 200 OK",
-        evidence=evidence,
-    )
+    finally:
+        await _delete_user_row(config, http, orphan_uid)
