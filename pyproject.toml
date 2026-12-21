@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "payproof"
-version = "0.1.0"
+version = "0.1.1"
 description = "Deterministic chaos & security evals for Stripe + Supabase. Catch silent billing leaks and broken RLS policies before production."
 readme = "README.md"
 requires-python = ">=3.12"

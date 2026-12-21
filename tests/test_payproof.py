@@ -73,7 +73,7 @@ def test_mutation_safety_guardrail_blocks_non_local_by_default() -> None:
         allow_mutations=False,
     )
     blocked = cfg.validate_mutation_guardrail()
-    assert set(blocked) == {"E2", "E3", "E4", "E6"}
+    assert set(blocked) == {"E2", "E3", "E4", "E6", "E7"}
 
     cfg.allow_mutations = True
     assert cfg.validate_mutation_guardrail() == []
@@ -87,11 +87,11 @@ def test_end_to_end_demo_vulnerable_2_of_6_and_html_cta_links(tmp_path: Path) ->
 
     by_id = {r.id: r for r in report.results}
     assert report.passed_count == 2
-    assert report.failed_count == 4
+    assert report.failed_count == 5
     assert by_id["E1"].status == EvalStatus.PASS
     assert by_id["E3"].status == EvalStatus.PASS
 
-    for fail_id in ("E2", "E4", "E5", "E6"):
+    for fail_id in ("E2", "E4", "E5", "E6", "E7"):
         assert by_id[fail_id].status == EvalStatus.FAIL
         assert by_id[fail_id].severity == Severity.CRITICAL
         assert by_id[fail_id].fix_snippet.strip() != ""
@@ -111,7 +111,7 @@ def test_end_to_end_demo_fixed_6_of_6_pass(tmp_path: Path) -> None:
         cfg = build_demo_config(base_url)
         report = asyncio.run(execute_eval_suite(cfg, demo_mode=True, demo_fixed=True))
 
-    assert report.passed_count == 6
+    assert report.passed_count == 7
     assert report.failed_count == 0
     assert report.has_critical_failures is False
     for r in report.results:
@@ -119,7 +119,7 @@ def test_end_to_end_demo_fixed_6_of_6_pass(tmp_path: Path) -> None:
 
     html_file = write_html_report(report, tmp_path / "payproof_report_fixed.html")
     html_text = html_file.read_text(encoding="utf-8")
-    assert "6 / 6" in html_text
+    assert "7 / 7" in html_text
     assert "All Evals Passed" in html_text
 
 
@@ -149,5 +149,5 @@ def test_custom_table_column_and_webhook_path_mapping() -> None:
         report = asyncio.run(execute_eval_suite(cfg, demo_mode=True, demo_fixed=True))
 
     assert report.target_table == "billing_accounts"
-    assert report.passed_count == 6
+    assert report.passed_count == 7
     assert report.failed_count == 0

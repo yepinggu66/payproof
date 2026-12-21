@@ -67,6 +67,7 @@ Each run prints a Rich terminal summary and exports a self-contained dark-mode *
 | **E4** | **Dispute / Refund Revocation** | Grants `pro` via `invoice.paid`, then sends `charge.dispute.created` + `subscription.deleted` | Entitlement stays `pro` / `active` |
 | **E5** | **Supabase RLS & TRUNCATE Probe** | Tests `anon` read, cross-user read, self-`PATCH` on billing columns, and `TRUNCATE` grants | Unauthorized read/mutation succeeds or `TRUNCATE` granted to client roles |
 | **E6** | **Silent 200-OK Drop Check** | Sends valid signed payment event, then verifies actual DB row state | Webhook returns `200 OK` while `0` DB rows changed |
+| **E7** | **Orphan Event Before Customer** *(v0.1.1)* | Sends valid signed `invoice.paid` for a non-existent customer/user row | Webhook returns `200 OK` with `0` rows matched (Stripe never retries) |
 
 ---
 

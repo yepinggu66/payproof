@@ -128,51 +128,43 @@ class InMemorySQLiteStore:
         *,
         event_id: str | None = None,
         idempotent: bool = False,
-    ) -> bool:
-        """Credit a user; when idempotent=True, deduplicate atomically by event_id."""
+    ) -> tuple[bool, bool]:
+        """Credit an existing user row. Returns (row_existed, applied)."""
         m = self.m
         with self._lock:
-            if idempotent and event_id:
-                cur = self._conn.execute(
-                    "INSERT OR IGNORE INTO processed_stripe_events (event_id) VALUES (?)",
-                    (event_id,),
-                )
-                if cur.rowcount == 0:
-                    return False
-
             cur = self._conn.execute(
                 f'SELECT "{m.credits_column}", last_event_created FROM "{m.table_name}" WHERE "{m.user_id_column}" = ?',
                 (user_id,),
             )
             row = cur.fetchone()
             if row is None:
+                return False, False
+
+            if idempotent and event_id:
+                ins = self._conn.execute(
+                    "INSERT OR IGNORE INTO processed_stripe_events (event_id) VALUES (?)",
+                    (event_id,),
+                )
+                if ins.rowcount == 0:
+                    return True, False
+
+            new_credits = int(row[m.credits_column]) + credits
+            if ev_created >= int(row["last_event_created"]):
                 self._conn.execute(
                     f"""
-                    INSERT INTO "{m.table_name}" (
-                        "{m.user_id_column}", "{m.plan_column}", "{m.role_column}",
-                        "{m.status_column}", "{m.credits_column}", last_event_created
-                    ) VALUES (?, ?, 'user', 'active', ?, ?)
+                    UPDATE "{m.table_name}"
+                    SET "{m.credits_column}" = ?, "{m.plan_column}" = ?, "{m.status_column}" = 'active', last_event_created = ?
+                    WHERE "{m.user_id_column}" = ?
                     """,
-                    (user_id, plan, credits, ev_created),
+                    (new_credits, plan, ev_created, user_id),
                 )
             else:
-                new_credits = int(row[m.credits_column]) + credits
-                if ev_created >= int(row["last_event_created"]):
-                    self._conn.execute(
-                        f"""
-                        UPDATE "{m.table_name}"
-                        SET "{m.credits_column}" = ?, "{m.plan_column}" = ?, "{m.status_column}" = 'active', last_event_created = ?
-                        WHERE "{m.user_id_column}" = ?
-                        """,
-                        (new_credits, plan, ev_created, user_id),
-                    )
-                else:
-                    self._conn.execute(
-                        f'UPDATE "{m.table_name}" SET "{m.credits_column}" = ? WHERE "{m.user_id_column}" = ?',
-                        (new_credits, user_id),
-                    )
+                self._conn.execute(
+                    f'UPDATE "{m.table_name}" SET "{m.credits_column}" = ? WHERE "{m.user_id_column}" = ?',
+                    (new_credits, user_id),
+                )
             self._conn.commit()
-            return True
+            return True, True
 
     def apply_status_with_watermark(
         self,
@@ -312,7 +304,13 @@ def create_demo_app(
             await asyncio.sleep(0.015)
             credits = int(metadata.get("credits", 1000))
             plan = str(metadata.get("plan", "pro"))
-            store.add_credits(uid, credits, plan, ev_created, event_id=ev_id, idempotent=fixed)
+            row_existed, _ = store.add_credits(uid, credits, plan, ev_created, event_id=ev_id, idempotent=fixed)
+            if not row_existed:
+                if fixed:
+                    # E7 FIXED: Return 503 when customer row doesn't exist yet so Stripe retries
+                    return JSONResponse({"error": "Customer row not ready; retry later"}, status_code=503)
+                # E7 VULNERABLE: Silent 200 OK on 0 matched rows -> Stripe never retries!
+                return JSONResponse({"received": True, "rows_updated": 0})
             return JSONResponse({"received": True})
 
         if ev_type == "customer.subscription.updated":

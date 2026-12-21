@@ -466,3 +466,80 @@ async def run_e6_silent_200_drop(
         summary="200 OK verified against live DB row mutation",
         evidence=evidence,
     )
+
+
+async def run_e7_orphan_invoice_before_customer(
+    config: PayProofConfig,
+    http: httpx.AsyncClient,
+) -> EvalResult:
+    """E7: Deliver valid invoice.paid BEFORE the customer/subscription row exists in DB."""
+    t0 = time.perf_counter()
+    webhook_url = config.stripe.effective_webhook_url
+    m = config.supabase.schema_mapping
+    orphan_uid = f"u_orphan_{uuid.uuid4().hex[:8]}"
+
+    ev = build_invoice_paid_event(
+        orphan_uid,
+        credits=config.stripe.expected_credits_per_invoice,
+        plan="pro",
+    )
+    raw = serialize_event(ev)
+    sig = sign_payload(raw, config.stripe.webhook_secret)
+    resp = await _post_webhook(http, webhook_url, raw, sig)
+
+    row = await _get_user_row(config, http, orphan_uid)
+    elapsed = int((time.perf_counter() - t0) * 1000)
+
+    row_created = bool(row)
+    evidence = [
+        f"Sent valid signed invoice.paid for non-existent {m.user_id_column}=`{orphan_uid}`",
+        f"Webhook HTTP response: {resp.status_code}",
+        f"DB row exists after webhook: {row_created}",
+    ]
+
+    if resp.status_code == 200 and not row_created:
+        return EvalResult(
+            id="E7",
+            name="Orphan Event Before Customer",
+            status=EvalStatus.FAIL,
+            severity=Severity.CRITICAL,
+            duration_ms=elapsed,
+            summary=(
+                f"CRITICAL: invoice.paid for missing `{orphan_uid}` returned 200 OK "
+                "with 0 rows updated (Stripe will never retry)"
+            ),
+            evidence=evidence,
+            fix_snippet=(
+                "// Option A: Return 503 when UPDATE matches 0 rows so Stripe retries with backoff\n"
+                "const { data, error } = await supabaseAdmin\n"
+                f"  .from('{m.table_name}')\n"
+                f"  .update({{ {m.plan_column}: 'pro', {m.status_column}: 'active' }})\n"
+                f"  .eq('{m.user_id_column}', userId)\n"
+                f"  .select('{m.user_id_column}');\n\n"
+                "if (error || !data || data.length === 0) {\n"
+                "  return new Response('Customer row not ready; retry later', { status: 503 });\n"
+                "}\n\n"
+                "// Option B: Idempotent UPSERT / stage into pending_stripe_events table"
+            ),
+        )
+
+    if resp.status_code >= 500:
+        return EvalResult(
+            id="E7",
+            name="Orphan Event Before Customer",
+            status=EvalStatus.PASS,
+            severity=Severity.CRITICAL,
+            duration_ms=elapsed,
+            summary=f"Returned HTTP {resp.status_code} for missing customer row (Stripe will retry)",
+            evidence=evidence,
+        )
+
+    return EvalResult(
+        id="E7",
+        name="Orphan Event Before Customer",
+        status=EvalStatus.PASS,
+        severity=Severity.CRITICAL,
+        duration_ms=elapsed,
+        summary=f"Safely upserted/staged orphan row `{orphan_uid}` before returning 200 OK",
+        evidence=evidence,
+    )
