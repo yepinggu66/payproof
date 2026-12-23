@@ -179,9 +179,26 @@ def build_checkout_completed_event(
     status: str = "incomplete",
     payment_status: str = "unpaid",
     plan: str = "free",
+    customer_email: str | None = None,
     created: int | None = None,
 ) -> dict[str, Any]:
     ts = int(time.time()) if created is None else int(created)
+    session_obj: dict[str, Any] = {
+        "id": f"cs_test_{uuid.uuid4().hex[:10]}",
+        "object": "checkout.session",
+        "customer": f"cus_{user_id}",
+        "subscription": f"sub_{user_id}",
+        "client_reference_id": user_id,
+        "status": status,
+        "payment_status": payment_status,
+        "metadata": {
+            "user_id": user_id,
+            "plan": plan,
+        },
+    }
+    if customer_email is not None:
+        session_obj["customer_email"] = customer_email
+        session_obj["customer_details"] = {"email": customer_email}
     return {
         "id": event_id or _new_evt_id("evt_chk"),
         "object": "event",
@@ -190,19 +207,7 @@ def build_checkout_completed_event(
         "type": "checkout.session.completed",
         "livemode": False,
         "data": {
-            "object": {
-                "id": f"cs_test_{uuid.uuid4().hex[:10]}",
-                "object": "checkout.session",
-                "customer": f"cus_{user_id}",
-                "subscription": f"sub_{user_id}",
-                "client_reference_id": user_id,
-                "status": status,
-                "payment_status": payment_status,
-                "metadata": {
-                    "user_id": user_id,
-                    "plan": plan,
-                },
-            }
+            "object": session_obj,
         },
     }
 

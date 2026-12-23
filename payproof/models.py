@@ -17,7 +17,7 @@ DEFAULT_PRO_URL = "https://yeping.gumroad.com/l/enzhp"
 DEFAULT_EMERGENCY_FIX_URL = "https://yeping.gumroad.com/l/cgvyg"
 
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}")
-MUTATING_EVAL_IDS = frozenset({"E2", "E3", "E4", "E6", "E7"})
+MUTATING_EVAL_IDS = frozenset({"E2", "E3", "E4", "E6", "E7", "E8"})
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -168,7 +168,7 @@ class PayProofConfig(BaseModel):
     )
     pro_url: str = DEFAULT_PRO_URL
     emergency_fix_url: str = DEFAULT_EMERGENCY_FIX_URL
-    enabled_evals: list[str] = Field(default_factory=lambda: ["E1", "E2", "E3", "E4", "E5", "E6", "E7"])
+    enabled_evals: list[str] = Field(default_factory=lambda: ["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"])
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> "PayProofConfig":

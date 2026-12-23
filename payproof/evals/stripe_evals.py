@@ -664,3 +664,92 @@ async def run_e7_orphan_invoice_before_customer(
         )
     finally:
         await _delete_user_row(config, http, orphan_uid)
+
+
+async def run_e8_checkout_email_mismatch(
+    config: PayProofConfig,
+    http: httpx.AsyncClient,
+) -> EvalResult:
+    """E8: Send checkout.session.completed where customer_email differs from auth email, but client_reference_id/metadata.user_id is valid."""
+    t0 = time.perf_counter()
+    webhook_url = config.stripe.effective_webhook_url
+    uid = config.supabase.test_user_id
+    m = config.supabase.schema_mapping
+
+    await _reset_user_row(config, http, uid, plan="free", status="inactive", credits=0)
+
+    alt_email = f"alt-billing-{uuid.uuid4().hex[:6]}@different-domain.example"
+    ev = build_checkout_completed_event(
+        uid,
+        status="complete",
+        payment_status="paid",
+        plan="pro",
+        customer_email=alt_email,
+        created=int(time.time()) + 15,
+    )
+    raw = serialize_event(ev)
+    sig = sign_payload(raw, config.stripe.webhook_secret)
+    resp = await _post_webhook(http, webhook_url, raw, sig)
+
+    row = await _get_user_row(config, http, uid)
+    final_plan = str(row.get(m.plan_column, "missing"))
+    final_status = str(row.get(m.status_column, "missing"))
+    elapsed = int((time.perf_counter() - t0) * 1000)
+
+    upgraded = (
+        final_plan in set(m.pro_plan_values)
+        or final_status in set(m.active_status_values)
+    )
+    evidence = [
+        f"Sent paid checkout.session.completed with {m.user_id_column}=`{uid}` and mismatched customer_email=`{alt_email}`",
+        f"Webhook HTTP response: {resp.status_code}",
+        f"DB state after webhook: {m.plan_column}=`{final_plan}`, {m.status_column}=`{final_status}`",
+    ]
+
+    if resp.status_code == 200 and not upgraded:
+        return EvalResult(
+            id="E8",
+            name="Checkout Email Mismatch",
+            status=EvalStatus.FAIL,
+            severity=Severity.CRITICAL,
+            duration_ms=elapsed,
+            summary=(
+                "CRITICAL: checkout.session.completed with mismatched customer_email "
+                "returned 200 OK, 0 rows updated (matched by email instead of user_id)"
+            ),
+            evidence=evidence,
+            fix_snippet=(
+                "// Never match checkout.session.completed on customer_email — users often pay\n"
+                "// with a different billing email (e.g. Apple Pay / company card).\n"
+                "// Always pass & match on stable client_reference_id or metadata.user_id:\n"
+                "const userId = session.client_reference_id ?? session.metadata?.user_id;\n"
+                "if (!userId) return new Response('Missing user_id', { status: 400 });\n\n"
+                "const { data, error } = await supabaseAdmin\n"
+                f"  .from('{m.table_name}')\n"
+                f"  .update({{ {m.plan_column}: 'pro', {m.status_column}: 'active' }})\n"
+                f"  .eq('{m.user_id_column}', userId)\n"
+                f"  .select('{m.user_id_column}');\n"
+                "if (error || !data?.length) return new Response('Row not updated', { status: 503 });"
+            ),
+        )
+
+    if resp.status_code != 200:
+        return EvalResult(
+            id="E8",
+            name="Checkout Email Mismatch",
+            status=EvalStatus.FAIL,
+            severity=Severity.HIGH,
+            duration_ms=elapsed,
+            summary=f"Webhook failed valid email-mismatch checkout with HTTP {resp.status_code}",
+            evidence=evidence,
+        )
+
+    return EvalResult(
+        id="E8",
+        name="Checkout Email Mismatch",
+        status=EvalStatus.PASS,
+        severity=Severity.CRITICAL,
+        duration_ms=elapsed,
+        summary="Matched stable client_reference_id/metadata.user_id despite different checkout email",
+        evidence=evidence,
+    )

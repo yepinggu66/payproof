@@ -68,6 +68,7 @@ Each run prints a Rich terminal summary and exports a self-contained dark-mode *
 | **E5** | **Supabase RLS & TRUNCATE Probe** | Tests `anon` read, cross-user read, self-`PATCH` on billing columns, and `TRUNCATE` grants | Unauthorized read/mutation succeeds or `TRUNCATE` granted to client roles |
 | **E6** | **Silent 200-OK Drop Check** | Sends valid signed payment event, then verifies actual DB row state | Webhook returns `200 OK` while `0` DB rows changed |
 | **E7** | **Orphan Event Before Customer** *(v0.1.2)* | 2-phase drill: sends `invoice.paid` for missing customer row, then inserts row & replays same `event_id` | Silent `200 OK` on missing row, crashing `500` on replay, or poisoned dedup leaving `0` credits |
+| **E8** | **Checkout Email Mismatch** *(v0.1.3)* | Sends paid `checkout.session.completed` with valid `client_reference_id`/`metadata.user_id` but different `customer_email` | Handler matches on `customer_email`, updates `0` rows, and silently returns `200 OK` |
 
 ---
 

@@ -20,6 +20,7 @@ from payproof.evals.stripe_evals import (
     run_e4_dispute_revocation,
     run_e6_silent_200_drop,
     run_e7_orphan_invoice_before_customer,
+    run_e8_checkout_email_mismatch,
 )
 from payproof.evals.supabase_evals import run_e5_supabase_rls_probe
 from payproof.models import EvalResult, EvalStatus, EvalSuiteReport, PayProofConfig, Severity
@@ -54,6 +55,7 @@ async def execute_eval_suite(
             ("E5", "Supabase RLS & TRUNCATE Probe", lambda: run_e5_supabase_rls_probe(config, http)),
             ("E6", "Silent 200-OK Drop Check", lambda: run_e6_silent_200_drop(config, http)),
             ("E7", "Orphan Event Before Customer", lambda: run_e7_orphan_invoice_before_customer(config, http)),
+            ("E8", "Checkout Email Mismatch", lambda: run_e8_checkout_email_mismatch(config, http)),
         ]
 
         for eval_id, eval_name, runner in pipeline:

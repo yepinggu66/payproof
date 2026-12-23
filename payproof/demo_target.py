@@ -371,6 +371,16 @@ def create_demo_app(
             return JSONResponse({"received": True})
 
         if ev_type == "checkout.session.completed":
+            # E8: Simulate naive email-matching bug when customer_email differs on a paid checkout
+            if obj.get("payment_status") == "paid" and obj.get("customer_email"):
+                if not fixed:
+                    # E8 VULNERABLE: Looked up by customer_email -> 0 rows matched, still returns 200 OK
+                    return JSONResponse({"received": True, "rows_updated": 0})
+                # E8 FIXED: Ignores customer_email and matches stable client_reference_id / metadata.user_id
+                plan = str(metadata.get("plan", "pro"))
+                store.apply_status_with_watermark(uid, "active", plan, ev_created)
+                return JSONResponse({"received": True, "rows_updated": 1})
+
             status = "active" if obj.get("payment_status") == "paid" else str(obj.get("status", "incomplete"))
             store.apply_status_with_watermark(uid, status, None, ev_created)
             return JSONResponse({"received": True})
